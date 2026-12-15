@@ -1,0 +1,77 @@
+# name: test/sql/cpustat.test
+# description: cpu_times reads every CPU's time per mode; cpu_times_from_proc_stat parses /proc/stat text
+# group: [sql]
+
+require cpustat
+
+query I
+SELECT count(DISTINCT cpu) > 0 AND min(cpu) = 0 FROM cpu_times();
+----
+true
+
+query I
+SELECT bool_and(seconds >= 0) AND sum(seconds) FILTER (mode = 'idle') > 0 FROM cpu_times();
+----
+true
+
+# Every platform reports these four modes for every CPU.
+query I
+SELECT count(*) = 4 * count(DISTINCT cpu) FROM cpu_times() WHERE mode IN ('user', 'nice', 'system', 'idle');
+----
+true
+
+# Counters only grow.
+statement ok
+CREATE TABLE earlier AS SELECT * FROM cpu_times();
+
+query I
+SELECT bool_and(later.seconds >= earlier.seconds) FROM cpu_times() later JOIN earlier USING (cpu, mode);
+----
+true
+
+# /proc/stat: the aggregate `cpu` line is skipped; irq and softirq add up to interrupt; guest is not
+# counted again.
+query ITR
+SELECT * FROM cpu_times_from_proc_stat(
+'cpu  900 10 300 9000 50 7 3 0 100 0
+cpu0 450 5 150 4500 25 4 1 2 50 0
+cpu1 450 5 150 4500 25 3 2 0 50 0
+intr 12345 0 0
+ctxt 999') ORDER BY cpu, mode;
+----
+0	idle	45.0
+0	interrupt	0.05
+0	iowait	0.25
+0	nice	0.05
+0	steal	0.02
+0	system	1.5
+0	user	4.5
+1	idle	45.0
+1	interrupt	0.05
+1	iowait	0.25
+1	nice	0.05
+1	steal	0.0
+1	system	1.5
+1	user	4.5
+
+# Old kernels print only the first four columns.
+query ITR
+SELECT * FROM cpu_times_from_proc_stat('cpu3 1 2 3 4') ORDER BY mode;
+----
+3	idle	0.04
+3	nice	0.02
+3	system	0.03
+3	user	0.01
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+SELECT * FROM cpu_times();
+----
+enable_external_access is false
+
+query I
+SELECT count(*) FROM cpu_times_from_proc_stat('cpu0 1 2 3 4');
+----
+4
